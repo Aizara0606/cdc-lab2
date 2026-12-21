@@ -1,0 +1,18 @@
+# Three copies of YOUR image. Do not change this file: grading uses the original.
+x-node: &node
+  image: ${IMAGE:-lab2-node}
+  mem_limit: 256m
+  pids_limit: 256
+services:
+  node-a:
+    <<: *node
+    environment: {NODE_ID: node-a, PEERS: "node-b:8000,node-c:8000"}
+    ports: ["127.0.0.1:${PORT_A:-8001}:8000"]
+  node-b:
+    <<: *node
+    environment: {NODE_ID: node-b, PEERS: "node-a:8000,node-c:8000"}
+    ports: ["127.0.0.1:${PORT_B:-8002}:8000"]
+  node-c:
+    <<: *node
+    environment: {NODE_ID: node-c, PEERS: "node-a:8000,node-b:8000"}
+    ports: ["127.0.0.1:${PORT_C:-8003}:8000"]
