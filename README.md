@@ -198,7 +198,7 @@ published for it and run the original tests on it.
 | Part 5: Chaos | 10 | 8 |
 | Part 6: Snapshot | +5 bonus | 10 |
 | Part 7: image public 4, tests pass on GitHub 6, NOTES.md 10 | 20 | 20 |
-| Defense: a small change in your own code, and questions about it | 30 | 30 |
+| Defense: questions about the parts and your code | 30 | 30 |
 | **Total** | **100** | **100** |
 
 ## Problems
