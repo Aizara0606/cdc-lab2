@@ -11,6 +11,8 @@ NODE_ID = os.environ["NODE_ID"]
 PEERS = os.environ.get("PEERS", "").split(",")
 clock = 0
 vc = {}
+store = {}
+write_counters = {}
 seen = {}
 pending = {}
 messages = []
@@ -25,7 +27,7 @@ def send_worker(peer, queue):
             connection = None
             try:
                 connection = http.client.HTTPConnection(peer, timeout=2)
-                connection.request("POST", "/receive", json.dumps(message),
+                connection.request("POST", message.get("_path", "/receive"), json.dumps(message),
                                    {"Content-Type": "application/json"})
                 response = connection.getresponse()
                 response.read()
@@ -59,6 +61,16 @@ def deliver_pending():
         else:
             return
 
+def before(a, b):
+    keys = a.keys() | b.keys()
+    return all(a.get(k, 0) <= b.get(k, 0) for k in keys) and any(a.get(k, 0) < b.get(k, 0) for k in keys)
+
+def merge_version(key, version):
+    current = store.get(key, [])
+    if any(v["vc"] == version["vc"] or before(version["vc"], v["vc"]) for v in current):
+        return
+    store[key] = [v for v in current if not before(v["vc"], version["vc"])] + [version]
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, status, data):
         body = json.dumps(data).encode()
@@ -75,6 +87,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self.reply(200, {"status": "ok"})
+        elif self.path.startswith("/kv/"):
+            key = self.path[4:]
+            with lock:
+                versions = list(store.get(key, []))
+            self.reply(200, {"versions": versions})
         elif self.path == "/log":
             with lock:
                 result = list(messages)
@@ -98,6 +115,11 @@ class Handler(BaseHTTPRequestHandler):
                     queue.put(message)
                 deliver_pending()
             self.reply(200, {"status": "sent"})
+        elif self.path == "/replicate":
+            data = self.read_body()
+            with lock:
+                merge_version(data["key"], data["version"])
+            self.reply(200, {"status": "ok"})
         elif self.path == "/receive":
             message = self.read_body()
             with lock:
@@ -107,6 +129,23 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"status": "received"})
         else:
             self.reply(404, {"error": "not found"})
+
+    def do_PUT(self):
+        if not self.path.startswith("/kv/"):
+            self.reply(404, {"error": "not found"})
+            return
+        key = self.path[4:]
+        data = self.read_body()
+        with lock:
+            context = dict(data.get("context", {}))
+            counter = max(write_counters.get(key, 0), context.get(NODE_ID, 0)) + 1
+            write_counters[key] = counter
+            context[NODE_ID] = counter
+            version = {"value": data["value"], "vc": context}
+            merge_version(key, version)
+            for queue in queues.values():
+                queue.put({"_path": "/replicate", "key": key, "version": version})
+        self.reply(200, {"status": "ok"})
 
     def log_message(self, *args):
         pass
