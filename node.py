@@ -20,6 +20,16 @@ received = set()
 lock = threading.Lock()
 queues = {peer: Queue() for peer in PEERS if peer}
 
+balance = 1000
+snapshots = {}
+transfer_ids = set()
+peer_names = {p.split(":")[0]: p for p in queues}
+
+def start_snapshot(sid):
+    snapshots[sid] = {"balance": balance, "open": set(peer_names), "in_flight": {n: [] for n in peer_names}}
+    for queue in queues.values():
+        queue.put({"_path": "/marker", "id": sid, "from": NODE_ID})
+
 def send_worker(peer, queue):
     while True:
         message = queue.get()
@@ -87,6 +97,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self.reply(200, {"status": "ok"})
+        elif self.path == "/balance":
+            with lock:
+                result = balance
+            self.reply(200, {"balance": result})
+        elif self.path.startswith("/snapshot/"):
+            sid = self.path[10:]
+            with lock:
+                snap = snapshots.get(sid)
+                result = None if snap is None else {"done": not snap["open"], "balance": snap["balance"], "in_flight": {k: list(v) for k, v in snap["in_flight"].items()}}
+            self.reply(404 if result is None else 200, result or {"error": "not found"})
         elif self.path.startswith("/kv/"):
             key = self.path[4:]
             with lock:
@@ -100,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not found"})
 
     def do_POST(self):
-        global clock
+        global clock, balance
         if self.path == "/say":
             data = self.read_body()
             with lock:
@@ -115,6 +135,34 @@ class Handler(BaseHTTPRequestHandler):
                     queue.put(message)
                 deliver_pending()
             self.reply(200, {"status": "sent"})
+        elif self.path == "/transfer":
+            data = self.read_body()
+            with lock:
+                balance -= data["amount"]
+                queues[peer_names[data["to"]]].put({"_path": "/money", "id": str(uuid.uuid4()), "from": NODE_ID, "amount": data["amount"]})
+            self.reply(200, {"status": "ok"})
+        elif self.path == "/money":
+            data = self.read_body()
+            with lock:
+                if data["id"] not in transfer_ids:
+                    transfer_ids.add(data["id"])
+                    balance += data["amount"]
+                    for snap in snapshots.values():
+                        if data["from"] in snap["open"]:
+                            snap["in_flight"][data["from"]].append(data["amount"])
+            self.reply(200, {"status": "ok"})
+        elif self.path == "/snapshot":
+            sid = str(uuid.uuid4())
+            with lock:
+                start_snapshot(sid)
+            self.reply(200, {"id": sid})
+        elif self.path == "/marker":
+            data = self.read_body()
+            with lock:
+                if data["id"] not in snapshots:
+                    start_snapshot(data["id"])
+                snapshots[data["id"]]["open"].discard(data["from"])
+            self.reply(200, {"status": "ok"})
         elif self.path == "/replicate":
             data = self.read_body()
             with lock:
