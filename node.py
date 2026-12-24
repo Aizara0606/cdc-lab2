@@ -1,37 +1,92 @@
-"""One node. Start from this file or replace it: any language is fine, only the HTTP API counts."""
-import json
 import os
+import json
+import time
+import uuid
+import threading
+import http.client
+from queue import Queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-NODE_ID = os.environ["NODE_ID"]                 # e.g. "node-a"
-PEERS = os.environ["PEERS"].split(",")          # e.g. ["node-b:8000", "node-c:8000"]
+NODE_ID = os.environ["NODE_ID"]
+PEERS = os.environ.get("PEERS", "").split(",")
+clock = 0
+messages = []
+received = set()
+lock = threading.Lock()
+queues = {peer: Queue() for peer in PEERS if peer}
 
+def send_worker(peer, queue):
+    while True:
+        message = queue.get()
+        while True:
+            connection = None
+            try:
+                connection = http.client.HTTPConnection(peer, timeout=2)
+                connection.request("POST", "/receive", json.dumps(message),
+                                   {"Content-Type": "application/json"})
+                response = connection.getresponse()
+                response.read()
+                if response.status == 200:
+                    break
+            except Exception:
+                pass
+            finally:
+                if connection:
+                    connection.close()
+            time.sleep(0.3)
+        queue.task_done()
+
+for peer, queue in queues.items():
+    threading.Thread(target=send_worker, args=(peer, queue), daemon=True).start()
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, status, body):
-        data = json.dumps(body).encode()
+    def reply(self, status, data):
+        body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(body)
 
-    def body(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
+    def read_body(self):
+        size = int(self.headers.get("Content-Length", 0))
+        return json.loads(self.rfile.read(size))
 
     def do_GET(self):
         if self.path == "/health":
-            return self.reply(200, {"node": NODE_ID})
-        self.reply(404, {"error": "not implemented"})       # TODO: /log (Part 1), /kv/<key> (Part 4)
+            self.reply(200, {"status": "ok"})
+        elif self.path == "/log":
+            with lock:
+                result = list(messages)
+            self.reply(200, {"messages": result})
+        else:
+            self.reply(404, {"error": "not found"})
 
     def do_POST(self):
-        self.reply(404, {"error": "not implemented"})       # TODO: /say (Part 1)
-
-    def do_PUT(self):
-        self.reply(404, {"error": "not implemented"})       # TODO: /kv/<key> (Part 4)
+        global clock
+        if self.path == "/say":
+            data = self.read_body()
+            with lock:
+                clock += 1
+                message = {"id": str(uuid.uuid4()), "text": data["text"],
+                           "from": NODE_ID, "lamport": clock}
+                messages.append(message)
+                received.add(message["id"])
+                for queue in queues.values():
+                    queue.put(message)
+            self.reply(200, {"status": "sent"})
+        elif self.path == "/receive":
+            message = self.read_body()
+            with lock:
+                if message["id"] not in received:
+                    clock = max(clock, message["lamport"]) + 1
+                    received.add(message["id"])
+                    messages.append(message)
+            self.reply(200, {"status": "received"})
+        else:
+            self.reply(404, {"error": "not found"})
 
     def log_message(self, *args):
         pass
-
 
 ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
