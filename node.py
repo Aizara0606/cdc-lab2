@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 NODE_ID = os.environ["NODE_ID"]
 PEERS = os.environ.get("PEERS", "").split(",")
 clock = 0
+vc = {}
 messages = []
 received = set()
 lock = threading.Lock()
@@ -68,8 +69,9 @@ class Handler(BaseHTTPRequestHandler):
             data = self.read_body()
             with lock:
                 clock += 1
+                vc[NODE_ID] = vc.get(NODE_ID, 0) + 1
                 message = {"id": str(uuid.uuid4()), "text": data["text"],
-                           "from": NODE_ID, "lamport": clock}
+                           "from": NODE_ID, "lamport": clock, "vc": dict(vc)}
                 messages.append(message)
                 received.add(message["id"])
                 for queue in queues.values():
@@ -80,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if message["id"] not in received:
                     clock = max(clock, message["lamport"]) + 1
+                    vc.update({k: max(vc.get(k, 0), v) for k, v in message["vc"].items()})
+                    vc[NODE_ID] = vc.get(NODE_ID, 0) + 1
                     received.add(message["id"])
                     messages.append(message)
             self.reply(200, {"status": "received"})
