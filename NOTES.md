@@ -8,8 +8,8 @@ From the updated fork, run:
 
 ```bash
 IMAGE=ghcr.io/aizara0606/cdc-lab2:$(git rev-parse HEAD)
-docker pull "$IMAGE"
-docker run --rm -p 8000:8000 -e NODE_ID=node-a -e PEERS= "$IMAGE"
+docker pull --platform linux/amd64 "$IMAGE"
+docker run --platform linux/amd64 --rm -p 8000:8000 -e NODE_ID=node-a -e PEERS= "$IMAGE"
 ```
 
 This starts a single node on port 8000. Run ./test.sh to verify the full three-node system locally.
