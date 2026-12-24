@@ -11,6 +11,8 @@ NODE_ID = os.environ["NODE_ID"]
 PEERS = os.environ.get("PEERS", "").split(",")
 clock = 0
 vc = {}
+seen = {}
+pending = {}
 messages = []
 received = set()
 lock = threading.Lock()
@@ -39,6 +41,23 @@ def send_worker(peer, queue):
 
 for peer, queue in queues.items():
     threading.Thread(target=send_worker, args=(peer, queue), daemon=True).start()
+
+def deliver_pending():
+    global clock
+    while True:
+        for mid, message in list(pending.items()):
+            if all(seen.get(k, 0) >= v for k, v in message["seen"].items()):
+                clock = max(clock, message["lamport"]) + 1
+                vc.update({k: max(vc.get(k, 0), v) for k, v in message["vc"].items()})
+                vc[NODE_ID] = vc.get(NODE_ID, 0) + 1
+                received.add(mid)
+                messages.append(message)
+                sender = message["from"]
+                seen[sender] = seen.get(sender, 0) + 1
+                del pending[mid]
+                break
+        else:
+            return
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, status, data):
@@ -71,21 +90,20 @@ class Handler(BaseHTTPRequestHandler):
                 clock += 1
                 vc[NODE_ID] = vc.get(NODE_ID, 0) + 1
                 message = {"id": str(uuid.uuid4()), "text": data["text"],
-                           "from": NODE_ID, "lamport": clock, "vc": dict(vc)}
+                           "from": NODE_ID, "lamport": clock, "vc": dict(vc), "seen": dict(seen)}
                 messages.append(message)
+                seen[NODE_ID] = seen.get(NODE_ID, 0) + 1
                 received.add(message["id"])
                 for queue in queues.values():
                     queue.put(message)
+                deliver_pending()
             self.reply(200, {"status": "sent"})
         elif self.path == "/receive":
             message = self.read_body()
             with lock:
                 if message["id"] not in received:
-                    clock = max(clock, message["lamport"]) + 1
-                    vc.update({k: max(vc.get(k, 0), v) for k, v in message["vc"].items()})
-                    vc[NODE_ID] = vc.get(NODE_ID, 0) + 1
-                    received.add(message["id"])
-                    messages.append(message)
+                    pending.setdefault(message["id"], message)
+                    deliver_pending()
             self.reply(200, {"status": "received"})
         else:
             self.reply(404, {"error": "not found"})
